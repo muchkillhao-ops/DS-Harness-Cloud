@@ -24,7 +24,7 @@ try {
   const appDir = path.join(staging, 'app');
   fs.mkdirSync(appDir, { recursive: true });
 
-  for (const f of ['main.js', 'bootstrap.js', 'prefs.js', 'notifications.js', 'settings.html', 'preload-settings.cjs', 'security-guards.js', 'log-safety.js', 'window-state.js', 'renderer-recovery.js', 'update-safety.js', 'tunnel.js', 'browser-guests.js', 'THIRD_PARTY_NOTICES.md', 'updater.js', 'pairing.js', 'pairing.html', 'pairing-ui.js', 'pairing-preload.cjs', 'package.json', 'preload-app.cjs', 'pc-helper.ps1', 'icon.png', 'icon.ico']) {
+  for (const f of ['main.js', 'bootstrap.js', 'prefs.js', 'notifications.js', 'settings.html', 'preload-settings.cjs', 'security-guards.js', 'log-safety.js', 'window-state.js', 'renderer-recovery.js', 'update-safety.js', 'tunnel.js', 'browser-guests.js', 'THIRD_PARTY_NOTICES.md', 'updater.js', 'pairing.js', 'pairing.html', 'pairing-ui.js', 'pairing-preload.cjs', 'package.json', 'preload-app.cjs', 'pc-helper.ps1', 'icon.png', 'icon.ico', 'update-source.json']) {
     fs.copyFileSync(path.join(root, f), path.join(appDir, f));
   }
   fs.cpSync(path.join(root, 'frontend-dist'), path.join(appDir, 'frontend-dist'), { recursive: true });

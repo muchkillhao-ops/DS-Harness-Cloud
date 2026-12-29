@@ -117,6 +117,60 @@ protocol.registerSchemesAsPrivileged([
 let config = null;
 let brainOrigin = '';
 
+// ---- GitHub Releases 更新源（可选；优先于终端自托管更新清单）----
+// 优先级：1) 用户目录 update-source.json  2) 安装目录 update-source.json  3) 构建时 DSH_UPDATE_REPO
+// 文件格式：{ "repo": "owner/name", "asset": "DS-Harness-Cloud-v2.zip", "tag": "optional" }
+function readGitHubUpdateSourceConfig() {
+  const candidates = [
+    path.join(userDataDir, 'update-source.json'),
+    path.join(__dirname, 'update-source.json'),
+  ];
+  for (const file of candidates) {
+    try {
+      const j = JSON.parse(fs.readFileSync(file, 'utf8'));
+      const repo = String(j.repo || '').trim();
+      if (/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) {
+        return { repo, asset: String(j.asset || 'DS-Harness-Cloud-v2.zip'), tag: String(j.tag || '').trim() };
+      }
+    } catch {}
+  }
+  const builtIn = String(process.env.DSH_UPDATE_REPO || '').trim();
+  if (/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(builtIn)) {
+    return { repo: builtIn, asset: 'DS-Harness-Cloud-v2.zip', tag: '' };
+  }
+  return null;
+}
+
+async function githubUpdateSource() {
+  const cfgSrc = readGitHubUpdateSourceConfig();
+  if (!cfgSrc) return null;
+  const api = cfgSrc.tag
+    ? `https://api.github.com/repos/${cfgSrc.repo}/releases/tags/${encodeURIComponent(cfgSrc.tag)}`
+    : `https://api.github.com/repos/${cfgSrc.repo}/releases/latest`;
+  const r = await fetch(api, {
+    headers: { 'accept': 'application/vnd.github+json', 'user-agent': 'DS-Harness-Cloud-Updater' },
+    signal: AbortSignal.timeout(12000),
+  });
+  if (!r.ok) return null;
+  const rel = await r.json();
+  const ver = String(rel.tag_name || '').replace(/^v/i, '');
+  if (!ver) return null;
+  let asset = (rel.assets || []).find(a => a.name === cfgSrc.asset);
+  if (!asset) asset = (rel.assets || []).find(a => /\.zip$/i.test(a.name || ''));
+  if (!asset) return null;
+  // 清单 SHA256 优先用 release 正文里的 `SHA256: <hex>`，否则下载后按 GitHub 返回的 digest 校验。
+  const shaMatch = String(rel.body || '').match(/SHA256[:\s`=]+([0-9a-f]{64})/i);
+  const sha256 = shaMatch ? shaMatch[1].toLowerCase() : '';
+  return {
+    version: ver,
+    url: asset.browser_download_url,
+    size: Number(asset.size) || 0,
+    sha256,
+    notes: String(rel.body || '').slice(0, 800),
+    digest: asset.digest || '',
+  };
+}
+
 function loadConfig() {
   const bundledPath = path.join(__dirname, 'brain-config.json');
   const bundled = fs.existsSync(bundledPath) ? JSON.parse(fs.readFileSync(bundledPath, 'utf8').replace(/^\uFEFF/, '')) : {};
@@ -2006,6 +2060,7 @@ if (!gotLock) {
         dialog,
         getMainWindow: () => mainWindow,
         getOrigin: async () => (hostUrl ? new URL(hostUrl).origin : await resolveBrainOrigin()),
+        getUpdateSource: () => githubUpdateSource(),
         getAuthHeaders: authHeaders,
         isPackaged: () => app.isPackaged,
         getVersion: () => app.getVersion(),

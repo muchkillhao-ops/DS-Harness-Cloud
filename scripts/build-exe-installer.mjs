@@ -7,7 +7,7 @@
 // rcedit), resources\app\..., locales\... — no nested second "DS Harness Cloud" folder.
 // Desktop / Start-menu shortcuts get AppUserModelID local.ds.harness.cloud.native via the .iss.
 //
-// The compile runs on a Windows build machine reachable over SSH (DSH_BUILD_SSH_HOST) with Inno Setup 6 portable in
+// The compile runs on SunUltra20-M2 (SSH alias pc-c) with Inno Setup 6 portable in
 // %LOCALAPPDATA%\InnoSetup6 (auto-installed on first run). Files are transferred over raw
 // SSH stdin/stdout streams (helpers psEncoded/uploadFile/downloadFile) instead of scp, because
 // Windows OpenSSH scp was observed to truncate large files at exactly 204800 bytes (200 KB).
@@ -25,7 +25,7 @@ const distDir = path.join(root, 'dist');
 const cacheDir = path.join(process.env.TMPDIR || '/tmp', 'dsh-exe-build-cache');
 const workDir = path.join(process.env.TMPDIR || '/tmp', `dsh-exe-build-${process.pid}`);
 const REMOTE_DIR = path.join(process.env.TEMP || 'C:\\Windows\\Temp', 'dsh-exe-build');
-const SSH_TARGET = process.env.DSH_BUILD_SSH_HOST || '';
+const SSH_TARGET = 'pc-c';
 
 const ELECTRON_VERSION = '44.11.5';
 const ELECTRON_SHA256 = '2938040ee81382bb8a99954425a316fee17f23d55f5be0ef413275f7e793c8af';
@@ -37,7 +37,7 @@ const APP_FILES = [
   'main.js', 'bootstrap.js', 'prefs.js', 'notifications.js', 'settings.html', 'preload-settings.cjs',
   'security-guards.js', 'log-safety.js', 'window-state.js', 'renderer-recovery.js', 'update-safety.js',
   'browser-guests.js', 'THIRD_PARTY_NOTICES.md', 'updater.js', 'pairing.js', 'pairing.html', 'pairing-ui.js',
-  'pairing-preload.cjs', 'package.json', 'preload-app.cjs', 'pc-helper.ps1', 'icon.png', 'icon.ico',
+  'pairing-preload.cjs', 'package.json', 'preload-app.cjs', 'pc-helper.ps1', 'icon.png', 'icon.ico', 'update-source.json',
 ];
 
 function run(cmd, args, opts = {}) {
@@ -51,7 +51,6 @@ function psEncoded(script) {
 }
 
 function sshPs(script, { input, timeout = 600000, binaryOut = false } = {}) {
-  if (!SSH_TARGET) throw new Error('请先设置环境变量 DSH_BUILD_SSH_HOST（例如 user@build-host 或 SSH 别名）');
   const args = ['-o', 'BatchMode=yes', SSH_TARGET, `powershell -NoProfile -ExecutionPolicy Bypass -EncodedCommand ${psEncoded(script)}`];
   const r = spawnSync('ssh', args, { input, encoding: binaryOut ? undefined : 'utf8', maxBuffer: 1024 * 1024 * 512, timeout });
   if (r.status !== 0) {
@@ -254,7 +253,7 @@ function main() {
 
   ensureRemoteToolchain();
 
-  console.log('Uploading payload and scripts to build machine...');
+  console.log('Uploading payload and scripts to SunUltra20-M2...');
   uploadFile(payloadZip, REMOTE_DIR + '\\payload.zip');
   uploadFile(caches.rcedit, REMOTE_DIR + '\\rcedit-x64.exe');
   uploadFile(path.join(__dirname, 'installer', 'DS-Harness-Cloud.iss'), REMOTE_DIR + '\\DS-Harness-Cloud.iss');
@@ -286,7 +285,7 @@ $fi = Get-Item -LiteralPath $built
 $sha = (Get-FileHash -LiteralPath $built -Algorithm SHA256).Hash.ToLower()
 Write-Output ('RESULT size=' + $fi.Length + ' sha=' + $sha + ' path=' + $built)
 `;
-  console.log('Compiling installer on build machine (Inno Setup)...');
+  console.log('Compiling installer on SunUltra20-M2 (Inno Setup)...');
   const rOut = sshPs(runner, { timeout: 900000 });
   const m = /RESULT size=(\d+) sha=([0-9a-f]{64}) path=(.+)\r?$/m.exec(rOut);
   if (!m) throw new Error('compile output missing RESULT line:\n' + rOut.slice(-2000));

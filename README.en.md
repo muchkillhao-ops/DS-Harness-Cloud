@@ -2,11 +2,11 @@
 
 # DS Harness Cloud
 
-**A remote access client for DSH — the same experience as the local version.**
+**Multi-device without sync · A whole new way to use DSH · A cloud-enhanced client**
 
 ![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-0078D4)
 ![Electron](https://img.shields.io/badge/Electron-44.11.5-47848F)
-![Version](https://img.shields.io/badge/version-1.2.2-2ea44f)
+![Version](https://img.shields.io/badge/version-1.2.4-2ea44f)
 
 </div>
 
@@ -34,7 +34,7 @@
 
 ## What it is
 
-DS Harness Cloud (DSHC) is an Electron desktop client for DSH (DeepSeek Harness).
+DS Harness Cloud (DSHC) is a cloud-enhanced desktop client for DSH (DeepSeek Harness): multi-device without sync — a whole new way to use DSH.
 
 Its biggest difference from the official desktop app is that **the client does not run a DSH backend on your local machine**. Sessions, workspaces, plugins, model settings, and memory all live on your own **DSH terminal** (a NAS or PC that stays online 24/7). The client handles only these things:
 
@@ -83,7 +83,7 @@ In one sentence: **the terminal stores and thinks; the client brings it to every
 
 | Feature | Description |
 |---|---|
-| One shared dataset across devices | Sessions, workspaces, plugins, and memory live on the terminal; every PC sees the same content |
+| Multi-device without sync | Sessions, workspaces, plugins, and memory live on the terminal; every PC sees the same content — no syncing needed |
 | Business operations match the official desktop | Official frontend + official preload; sessions, workspaces, plugins, model settings, uploads/downloads, shortcuts, clipboard, and drag-and-drop all work |
 | Device pairing | One-time pairing code exchanged for a long-lived device token; the terminal stores only its hash and you can revoke it anytime |
 | Per-device tunnel key | On first pairing, an Ed25519 key pair is generated locally with `ssh-keygen`; the private key never leaves the machine, only the public key is sent to the terminal for authorization. Revoking a device also revokes its key |
@@ -265,7 +265,7 @@ After pairing, the client loads the DSH interface automatically. Open the comput
 
 Both the tray menu and the title-bar "Application" menu can open client settings:
 
-| Group | Contents (as of v1.2.2) |
+| Group | Contents (as of v1.2.4) |
 |---|---|
 | General | Launch at login, minimize to tray when closing the window, "Open DSH settings" (opens DSH's own settings) |
 | Connection | Public address, LAN address (Save addresses), current terminal address display, Reverse Tunnel SSH Settings (SSH username / port, optional), route selection (Auto / LAN only / Public only), Reconnect now, Open in browser |

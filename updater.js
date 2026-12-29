@@ -137,6 +137,12 @@ function classifyDownloadError(error) {
 }
 
 async function fetchManifest() {
+  // 优先 GitHub Releases（通用版）：getUpdateSource() 返回 { version, sha256, size, url, notes }；
+  // 未配置时回退到当前终端插件的 /__brain_shell__/update/manifest（自托管模式）。
+  if (typeof ctx.getUpdateSource === 'function') {
+    const gh = await ctx.getUpdateSource().catch(() => null);
+    if (gh && gh.version && gh.url && gh.sha256) return gh;
+  }
   const origin = await ctx.getOrigin();
   if (!origin) throw new Error('终端地址未知');
   const r = await fetch(`${origin}/__brain_shell__/update/manifest`, {
@@ -184,17 +190,20 @@ async function extractZip(zipPath, destDir) {
 
 /** 流式下载 + 边下边算 SHA256 + 进度回调；同时写 .part，完整校验后才改名 package.zip。 */
 async function streamDownload(url, partPath, zipPath, expectedSize, expectedSha, signal, onProgress) {
-  const r = await fetch(url, { headers: ctx.getAuthHeaders(), signal });
+  const headers = Object.assign({ 'user-agent': 'DS-Harness-Cloud-Updater' },
+    /^https?:\/\/(localhost|127\.0\.0\.1)/.test(url) && ctx.getAuthHeaders ? ctx.getAuthHeaders() : {});
+  const r = await fetch(url, { headers, signal });
   if (!r.ok) throw new Error(`下载更新包 HTTP ${r.status}`);
   const total = Number(r.headers.get('content-length')) || Number(expectedSize) || 0;
+  const want = String(expectedSha || '').toLowerCase();
   if (!r.body || typeof r.body.getReader !== 'function') {
     const buf = Buffer.from(await r.arrayBuffer());
     const sha = crypto.createHash('sha256').update(buf).digest('hex');
-    if (sha !== String(expectedSha).toLowerCase()) throw new Error('更新包 SHA256 校验失败');
+    if (want && sha !== want) throw new Error('更新包 SHA256 校验失败');
     await fsp.writeFile(partPath, buf);
     await fsp.rename(partPath, zipPath);
     onProgress(buf.length, buf.length);
-    return;
+    return sha;
   }
   const hash = crypto.createHash('sha256');
   const out = fs.createWriteStream(partPath);
@@ -227,9 +236,10 @@ async function streamDownload(url, partPath, zipPath, expectedSize, expectedSha,
     throw new Error(`更新包大小不符（期望 ${expectedSize}，实际 ${received}）`);
   }
   const sha = hash.digest('hex');
-  if (sha !== String(expectedSha).toLowerCase()) throw new Error('更新包 SHA256 校验失败');
+  if (want && sha !== want) throw new Error('更新包 SHA256 校验失败');
   await fsp.rename(partPath, zipPath);
   onProgress(received, total || received);
+  return sha;
 }
 
 async function downloadAndStage(manifest) {
@@ -244,10 +254,12 @@ async function downloadAndStage(manifest) {
   try {
     setState({ phase: 'downloading', version, received: 0, total: Number(manifest.size) || 0, error: undefined, downloadFailure: undefined });
     log('downloading', version);
-    await streamDownload(
-      manifest.url, partPath, zipPath, manifest.size, manifest.sha256, controller.signal,
-      (received, total) => setState({ received, total }),
+    const actualSha = await streamDownload(
+      manifest.url, partPath, zipPath, manifest.size,
+      manifest.sha256 || String(manifest.digest || '').replace(/^sha256:/i, ''),
+      controller.signal, (received, total) => setState({ received, total }),
     );
+    if (actualSha) manifest.sha256 = String(actualSha).toLowerCase();
   } finally {
     clearTimeout(timeout);
     controller = null;
