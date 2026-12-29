@@ -2,7 +2,7 @@
 
 # DS Harness Cloud
 
-**A remote access client for DSH — feels just like local.**
+**A remote access client for DSH — the same experience as the local version.**
 
 ![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-0078D4)
 ![Electron](https://img.shields.io/badge/Electron-44.11.5-47848F)
