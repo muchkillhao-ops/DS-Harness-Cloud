@@ -2,7 +2,7 @@
 
 # DS Harness Cloud
 
-**给 DSH 一个真正的桌面：会话留在终端，每台电脑一个入口。**
+**DSH 远程访问客户端，体验如本地。**
 
 ![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-0078D4)
 ![Electron](https://img.shields.io/badge/Electron-44.11.5-47848F)

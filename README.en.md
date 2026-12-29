@@ -2,7 +2,7 @@
 
 # DS Harness Cloud
 
-**A real desktop for DSH: sessions stay on the terminal, every PC is an entry point.**
+**A remote access client for DSH — feels just like local.**
 
 ![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-0078D4)
 ![Electron](https://img.shields.io/badge/Electron-44.11.5-47848F)
