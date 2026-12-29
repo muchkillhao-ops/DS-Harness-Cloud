@@ -1,0 +1,8 @@
+{
+  "name": "ds-harness-cloud",
+  "productName": "DS Harness Cloud",
+  "version": "1.2.1",
+  "private": true,
+  "description": "DS Harness Cloud desktop client: official dsh-app architecture Electron shell connected to a Synology DSH host, with on-demand desktop control",
+  "main": "bootstrap.js"
+}

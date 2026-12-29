@@ -1,0 +1,10 @@
+dist/
+node_modules/
+frontend-dist/*
+!frontend-dist/.gitkeep
+shared-secret.txt
+scripts/installer/tunnel/id_ed25519_dsh_tunnel
+device.json
+*.log
+*.tmp
+.DS_Store
