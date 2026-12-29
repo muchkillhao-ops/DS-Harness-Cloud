@@ -83,7 +83,7 @@ In one sentence: **the terminal stores and thinks; the client brings it to every
 
 | Feature | Description |
 |---|---|
-| Multi-device without sync | Sessions, workspaces, plugins, and memory live on the terminal; every PC sees the same content — no syncing needed |
+| One shared dataset across devices | Sessions, workspaces, plugins, and memory live on the terminal; every PC sees the same content — no syncing needed |
 | Business operations match the official desktop | Official frontend + official preload; sessions, workspaces, plugins, model settings, uploads/downloads, shortcuts, clipboard, and drag-and-drop all work |
 | Device pairing | One-time pairing code exchanged for a long-lived device token; the terminal stores only its hash and you can revoke it anytime |
 | Per-device tunnel key | On first pairing, an Ed25519 key pair is generated locally with `ssh-keygen`; the private key never leaves the machine, only the public key is sent to the terminal for authorization. Revoking a device also revokes its key |
