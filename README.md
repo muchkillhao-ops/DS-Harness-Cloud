@@ -6,7 +6,7 @@
 
 ![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-0078D4)
 ![Electron](https://img.shields.io/badge/Electron-44.11.5-47848F)
-![Version](https://img.shields.io/badge/version-1.2.1-2ea44f)
+![Version](https://img.shields.io/badge/version-1.2.2-2ea44f)
 
 </div>
 
@@ -379,6 +379,11 @@ node scripts/build-lightweight.mjs
 1. 跑一遍上面的单测，并说明验证方式；
 2. 检查 `git diff` 里没有内网地址、域名、令牌、Cookie 或设备信息；
 3. 不要提交本机日志、`device.json`、`shared-secret.txt`、带 `?token=` 的链接，或任何含账号信息的截图。
+
+## 关于我们
+
+- GitHub：https://github.com/muchkillhao-ops/DS-Harness-Cloud
+- Bilibili：https://space.bilibili.com/97032
 
 ## 致谢与许可
 

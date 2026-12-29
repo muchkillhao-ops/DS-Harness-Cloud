@@ -1358,6 +1358,13 @@ function openSettingsWindow() {
   settingsWindow.once('ready-to-show', () => settingsWindow.show());
   settingsWindow.on('closed', () => { settingsWindow = null; });
   settingsWindow.webContents.on('did-fail-load', (_e, code, desc, url) => log(`settings did-fail-load: ${code} ${desc} ${url}`));
+  settingsWindow.webContents.setWindowOpenHandler(({ url }) => {
+    try {
+      const u = new URL(url);
+      if (['https:', 'http:'].includes(u.protocol)) shell.openExternal(u.href);
+    } catch {}
+    return { action: 'deny' };
+  });
   settingsWindow.loadFile(path.join(__dirname, 'settings.html')).catch(e => log('settings load err: ' + e.message));
 }
 

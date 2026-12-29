@@ -3,7 +3,7 @@
 ;   ISCC.exe /DAppVersion=0.4.1 /DSourceDir=C:\...\payload /DOutputDir=C:\...\out /DIconFile=C:\...\icon.ico DS-Harness-Cloud.iss
 
 #ifndef AppVersion
-  #define AppVersion "1.2.1"
+  #define AppVersion "1.2.2"
 #endif
 #ifndef SourceDir
   #define SourceDir "payload"
