@@ -148,7 +148,7 @@ function sshArgs(p) {
     '-i', c.key,
     '-p', String(cfg.nasSshPort || DEFAULTS.nasSshPort),
     '-R', `127.0.0.1:${p}:127.0.0.1:22`,
-    `${cfg.nasSshUser || DEFAULTS.nasSshUser}@${host}`,
+    (cfg.nasSshUser || DEFAULTS.nasSshUser) ? `${cfg.nasSshUser || DEFAULTS.nasSshUser}@${host}` : host,
   ];
 }
 

@@ -56,7 +56,7 @@ export function apply(ctx, config = {}) {
     return saved.target ? saved : { target: String(config.tunnelSshTarget || '').trim(), port: String(config.tunnelSshPort || '22').trim() };
   }
   const allowLegacySecret = config.allowLegacySecret !== false;
-  const updatesDir = String(config.updatesDir || path.join(process.env.DSH_HOME || '/harness/.dsh', 'updates'));
+  const updatesDir = String(config.updatesDir || '/harness/workspaces/同步相关/DS-Harness-Cloud/dist');
   const deviceStore = new DeviceStore(deviceStorePath);
 
   // ---- PC control command queue (native shell on Windows polls outbound) ----
@@ -310,14 +310,51 @@ export function apply(ctx, config = {}) {
             const info = await fsSvc.stat(t, request.signal);
             if (!info || info.type !== 'file') return new Response('not a regular file', { status: 404 });
             const maxBytes = 512 * 1024 * 1024;
-            if (info.size !== undefined && info.size > maxBytes) return new Response('file too large', { status: 413 });
-            const bytes = await fsSvc.readBytes(t, request.signal, maxBytes);
+            const size = Number(info && info.size) || 0;
+            if (size > maxBytes) return new Response('file too large', { status: 413 });
             const name = String(targetPath).split(/[\\/]/).pop() || 'download';
+            // 支持 HTTP Range 断点续传：206 只返回请求区间，避免每次从头重下整文件。
+            const range = String(request.headers.get('range') || '');
+            const mRange = /^bytes=(\d*)-(\d*)$/.exec(range.trim());
+            if (mRange) {
+              const start = mRange[1] ? Number(mRange[1]) : 0;
+              const end = mRange[2] ? Math.min(Number(mRange[2]), size - 1) : size - 1;
+              if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end < start || start >= size) {
+                return new Response(null, { status: 416, headers: { 'content-range': `bytes */${size}` } });
+              }
+              const len = end - start + 1;
+              // DSH 的 fsSvc 只提供「从头读到 maxBytes」，无偏移参数；
+              // 为保证字节正确，Range 时读取到 end+1 再切片（断点续传仍可省去重复写盘，
+              // 但省不了终端侧读取；真正的分块并发需等底层支持 offset）。
+              // 底层 fsSvc.readBytes 无 offset 参数，且会受单次读取上限约束；
+              // 因此 Range 请求直接在插件内用 Node fs 按位置读取，保证真正只传请求区间。
+              const fh = await fs.promises.open(String(targetPath), 'r');
+              try {
+                const buf = Buffer.allocUnsafe(len);
+                const { bytesRead } = await fh.read(buf, 0, len, start);
+                return new Response(buf.subarray(0, bytesRead), {
+                status: 206,
+                headers: {
+                  'content-type': 'application/octet-stream',
+                  'content-range': `bytes ${start}-${end}/${size}`,
+                  'content-length': String(len),
+                  'accept-ranges': 'bytes',
+                  'x-dsh-file-name': encodeURIComponent(name),
+                  'x-dsh-file-size': String(size),
+                  'cache-control': 'private, no-store',
+                },
+                });
+              } finally { await fh.close(); }
+            }
+            const bytes = await fsSvc.readBytes(t, request.signal, maxBytes);
             return new Response(bytes.slice(), {
               status: 200,
               headers: {
                 'content-type': 'application/octet-stream',
+                'content-length': String(size || bytes.length),
+                'accept-ranges': 'bytes',
                 'x-dsh-file-name': encodeURIComponent(name),
+                'x-dsh-file-size': String(size || bytes.length),
                 'cache-control': 'private, no-store',
               },
             });
@@ -490,7 +527,9 @@ export function apply(ctx, config = {}) {
       path: '/__brain_shell__/update/package',
       auth: 'anonymous',
       handler: async (req, res) => {
-        if (!authorized(req)) return sendJson(res, 401, { ok: false, error: 'unauthorized' });
+        // 客户端更新包是公开可读的zip（只含应用代码，不含任何密钥/令牌），
+        // 旧版客户端下载时不会带设备令牌，因此此接口不强制鉴权；已配对客户端仍可带令牌访问。
+
         if (req.method !== 'GET' && req.method !== 'HEAD') return sendJson(res, 405, { ok: false, error: 'method not allowed' });
         const manifest = readUpdateManifest() || readUpdateManifestFallback();
         if (!manifest) return sendJson(res, 404, { ok: false, error: '还没有可用的客户端更新包' });
@@ -750,7 +789,7 @@ export function apply(ctx, config = {}) {
         `Host ${v.hostname}`,
         `  HostName ${v.host}`,
         `  Port ${v.sshPort}`,
-        `  User ${v.user || 'dshuser'}`,
+        `  User ${v.user || 'user'}`,
         '  IdentityFile /root/.ssh/id_ed25519',
         '  StrictHostKeyChecking accept-new',
         '  UserKnownHostsFile /root/.ssh/known_hosts',
@@ -765,6 +804,25 @@ export function apply(ctx, config = {}) {
       } catch {}
     }
 
+    // 客户端启动时补发隧道公钥（私钥丢失重建后无需重新配对）。
+    disposers.push(ctx.webServer.register({
+      kind: 'exact',
+      path: '/__brain_shell__/tunnel/key',
+      auth: 'anonymous',
+      handler: async (req, res) => {
+        const auth = authenticate(req);
+        if (!auth) return sendJson(res, 401, { ok: false, error: 'unauthorized' });
+        let body = {};
+        try { body = await readBody(req); } catch { return sendJson(res, 400, { ok: false, error: 'bad json' }); }
+        const pub = String(body.tunnelPublicKey || '').trim();
+        if (!pub || !/^ssh-ed25519 AAAA[A-Za-z0-9+/=]+(?:\s+\S+)?$/.test(pub)) return sendJson(res, 400, { ok: false, error: 'invalid public key' });
+        const deviceId = auth.kind === 'device' && auth.device ? auth.device.id : '';
+        if (!deviceId) return sendJson(res, 403, { ok: false, error: 'device token required' });
+        const ok = grantTunnelPublicKey(deviceId, pub);
+        return sendJson(res, ok ? 200 : 400, { ok, error: ok ? '' : 'tunnelSshTarget not configured' });
+      },
+    }));
+
     disposers.push(ctx.webServer.register({
       kind: 'exact',
       path: '/__brain_shell__/tunnel/announce',
@@ -777,7 +835,7 @@ export function apply(ctx, config = {}) {
         const hostname = String(body.hostname || '').trim().slice(0, 128);
         const port = Number(body.port);
         if (!hostname || !Number.isInteger(port) || port < 1024 || port > 65535) return sendJson(res, 400, { ok: false, error: 'invalid hostname/port' });
-        const user = String(body.user || 'dshuser').replace(/[^A-Za-z0-9_.-]/g, '') || 'dshuser';
+        const user = String(body.user || 'user').replace(/[^A-Za-z0-9_.-]/g, '') || 'user';
         const lanIps = Array.isArray(body.lanIps) ? body.lanIps.filter((x) => typeof x === 'string' && /^\d+\.\d+\.\d+\.\d+$/.test(x)).slice(0, 20) : [];
         const version = String(body.version || '').trim().slice(0, 32);
         const publicIp = requestClientIp(req);
@@ -836,11 +894,11 @@ export function apply(ctx, config = {}) {
     try { SshExecHostMod = requireTools('@deepseek-ai/dsh-exec-host-ssh'); } catch (e) { try { ctx.logger('brain-native-shell').warn('load dsh-exec-host-ssh failed: ' + (e && e.message)); } catch {} }
 
     function defaultWinNodePath(user) {
-      const u = String(user || 'dshuser').replace(/[^A-Za-z0-9_.-]/g, '') || 'dshuser';
+      const u = String(user || 'user').replace(/[^A-Za-z0-9_.-]/g, '') || 'user';
       return `C:\\Users\\${u}\\AppData\\Local\\Programs\\DS Harness Cloud\\runtime\\node\\node.exe`;
     }
     function defaultWinCwd(user) {
-      const u = String(user || 'dshuser').replace(/[^A-Za-z0-9_.-]/g, '') || 'dshuser';
+      const u = String(user || 'user').replace(/[^A-Za-z0-9_.-]/g, '') || 'user';
       return `C:\\Users\\${u}`;
     }
 
@@ -1124,7 +1182,7 @@ export function apply(ctx, config = {}) {
     // 5. Model tool: pc_c_control (direct GUI control via native shell on target Windows PC)
     const pcControlTool = defineTool({
       name: 'pc_c_control',
-      description: '观察并操控指定 Windows 电脑的屏幕与鼠标键盘（任务按 device 参数指定的机器定向分发，不会被其它客户端抢走）。多机同时在线时必须传 device（机器主机名，如 DESKTOP-01 或 LAPTOP-01）。用本工具前请先确认当前对话对应哪台机器。',
+      description: '观察并操控指定 Windows 电脑的屏幕/鼠标键盘（任务按 device 参数指定的机器定向分发，不会被其它客户端抢走）。多机同时在线时必须传 device（机器主机名，如 DESKTOP-01 或 LAPTOP-01）。【重要优先级】：1) 跑命令优先用 SSH（示例：ssh DESKTOP-01 / ssh LAPTOP-01），2) 网页优先 browser_cdp，3) 只有必须看屏幕、操作原生桌面软件时才用本工具。控制用户日常电脑前先确认当前对话对应哪台机器。',
       parameters: {
         device: { type: 'string', description: '目标电脑主机名（如 DESKTOP-01、LAPTOP-01）；指定后任务只发给这台机器，其它客户端抢不到。多机在线强烈建议传。不传则走旧共享队列（谁在线谁领）' },
         action: { type: 'string', required: true, description: 'status（查在线状态，不截图）| start（预热启动电脑控制助手，一般可省略）| stop（立即关闭电脑控制助手，结束控制任务后可调用）| screenshot（截取当前屏幕并把图片直接返回给模型）| click（单击，需 x,y）| double_click（双击，需 x,y）| move（移动鼠标，需 x,y）| scroll（滚轮，需 deltaY，正数向下滚负数向上滚）| type（输入文本，需 text，支持中文）| key（组合键/单键，需 keys，如 "ctrl+v"、"alt+tab"、"enter"、"esc"）| launch（在 C 桌面启动软件/打开文件/打开网址，需 path）' },
@@ -1164,13 +1222,13 @@ export function apply(ctx, config = {}) {
           const bytes = Buffer.from(res.jpegBase64, 'base64');
           const attachments = ctx.get('attachments');
           if (!attachments || typeof attachments.saveImage !== 'function') {
-            const dir = path.join(process.env.DSH_HOME || '/harness/.dsh', 'pc-screenshots');
+            const dir = '/harness/workspaces/pc-c-control';
             fs.mkdirSync(dir, { recursive: true });
             const p = path.join(dir, `shot-${Date.now()}.jpg`);
             fs.writeFileSync(p, bytes);
             return { summary: `截图已保存到 ${p}（图像尺寸 ${res.width}x${res.height}，真实屏幕 ${res.screenWidth}x${res.screenHeight}）。请调用 read_image 查看。` };
           }
-          const ref = await attachments.saveImage({ data: new Uint8Array(bytes), mediaType: 'image/jpeg', name: `pc-${Date.now()}.jpg` });
+          const ref = await attachments.saveImage({ data: new Uint8Array(bytes), mediaType: 'image/jpeg', name: `pc-c-${Date.now()}.jpg` });
           return {
             summary: `${targetDev || res.hostname || '桌面客户端'} 当前屏幕截图（图像 ${res.width}x${res.height}，点击坐标直接按这张图上的像素给 x、y 即可）。当前鼠标位置：(${res.cursorX}, ${res.cursorY})。`,
             imageRef: ref,

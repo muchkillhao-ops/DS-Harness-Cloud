@@ -3,7 +3,7 @@
 ;   ISCC.exe /DAppVersion=0.4.1 /DSourceDir=C:\...\payload /DOutputDir=C:\...\out /DIconFile=C:\...\icon.ico DS-Harness-Cloud.iss
 
 #ifndef AppVersion
-  #define AppVersion "1.2.4"
+  #define AppVersion "1.2.25"
 #endif
 #ifndef SourceDir
   #define SourceDir "payload"
@@ -15,7 +15,7 @@
   #define IconFile "icon.ico"
 #endif
 #ifndef NasPubKey
-  # 默认为空：只有明确传入 -DNasPubKey 时才登记公钥，避免把发布者的钥匙写进别人的电脑
+  ; Empty by default: only registers a key when -DNasPubKey is explicitly passed
   #define NasPubKey ""
 #endif
 

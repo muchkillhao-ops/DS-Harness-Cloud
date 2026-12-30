@@ -2608,6 +2608,25 @@ markDocumentPlatform();
 syncWindowFullscreen();
 syncNativeTheme();
 electron.contextBridge.exposeInMainWorld("dshDesktop", location.protocol === `dsh-app:` && location.hostname === "app" && process.isMainFrame ? createProductApi() : { protocolVersion: 1 });
+if (location.protocol === `dsh-app:` && location.hostname === "app") {
+	const dlListeners = new Set();
+	electron.ipcRenderer.on("local-file-download-progress", (_event, payload) => {
+		for (const fn of dlListeners) { try { fn(payload); } catch {} }
+	});
+	electron.contextBridge.exposeInMainWorld("dshBridge", {
+		on: (channel, fn) => {
+			if (channel === "local-file-download-progress" && typeof fn === "function") {
+				dlListeners.add(fn);
+				return () => dlListeners.delete(fn);
+			}
+			return () => {};
+		},
+		off: (channel, fn) => {
+			if (channel === "local-file-download-progress") dlListeners.delete(fn);
+		}
+	});
+}
+
 if (location.protocol === `dsh-app:` && location.hostname === "app") electron.contextBridge.exposeInMainWorld("__DSH_LOCALE__", {
 	read: () => electron.ipcRenderer.invoke(DESKTOP_IPC.localeBootstrap),
 	onChange: (locale) => {

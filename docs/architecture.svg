@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="620" viewBox="0 0 960 620">
+  <defs>
+    <style>
+      text { font-family: "Microsoft YaHei", "PingFang SC", sans-serif; fill: #1f2937; }
+      .box { fill: #f8fafc; stroke: #94a3b8; stroke-width: 1.6; rx: 12; }
+      .hub { fill: #eff6ff; stroke: #3b82f6; stroke-width: 2; rx: 12; }
+      .client { fill: #f0fdf4; stroke: #22c55e; stroke-width: 1.8; rx: 12; }
+      .title { font-size: 20px; font-weight: 700; }
+      .sub { font-size: 14px; fill: #475569; }
+      .item { font-size: 14px; }
+      .label { font-size: 13px; fill: #334155; font-weight: 600; }
+      .arrow { stroke: #3b82f6; stroke-width: 2; fill: none; marker-end: url(#arr); }
+    </style>
+    <marker id="arr" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto">
+      <path d="M0,0 L10,5 L0,10 Z" fill="#3b82f6"/>
+    </marker>
+  </defs>
+
+  <rect width="960" height="620" fill="#ffffff"/>
+
+  <!-- 终端 -->
+  <rect class="hub" x="120" y="30" width="720" height="225"/>
+  <text class="title" x="480" y="66" text-anchor="middle">DSH 终端（24h 在线）</text>
+  <text class="sub" x="480" y="90" text-anchor="middle">DSH 主体 + brain-native-shell 插件</text>
+  <text class="item" x="160" y="122">1. 会话 / 工作区 / 插件 / 模型配置 / 记忆：全部只在终端一份</text>
+  <text class="item" x="160" y="150">2. 配对码或 ?token= 登录 → 签发设备令牌（终端只存 SHA-256）</text>
+  <text class="item" x="160" y="178">3. 公钥授权 ~/.ssh/authorized_keys（按设备 ID 标记，撤销即移除）</text>
+  <text class="item" x="160" y="206">4. 桌面控制队列 / 通知队列 / 文件字节接口 / 更新清单</text>
+  <text class="item" x="160" y="234">5. 隧道状态上报 + exec-host 动态注册</text>
+
+  <!-- 连接说明 -->
+  <path class="arrow" d="M330 400 L330 260"/>
+  <path class="arrow" d="M630 400 L630 260"/>
+  <rect x="300" y="285" width="360" height="86" rx="8" fill="#ffffff" stroke="#cbd5e1" stroke-dasharray="4 3"/>
+  <text class="label" x="480" y="308" text-anchor="middle">全部由客户端主动出站 · 无需组网 · 不开放入站端口</text>
+  <text class="sub" x="480" y="330" text-anchor="middle">HTTPS（内网 / 公网）+ Bearer 设备令牌 + 会话 Cookie</text>
+  <text class="sub" x="480" y="352" text-anchor="middle">可选反向 SSH 隧道：本机 22 → 终端随机端口</text>
+
+  <!-- 内网电脑 -->
+  <rect class="client" x="60" y="410" width="380" height="175"/>
+  <text class="title" x="250" y="444" text-anchor="middle">内网电脑</text>
+  <text class="sub" x="250" y="468" text-anchor="middle">DS Harness Cloud（Electron 壳）</text>
+  <text class="item" x="90" y="498">· 本地加载官方前端 + 回环代理</text>
+  <text class="item" x="90" y="524">· 本机独立 Ed25519 隧道私钥</text>
+  <text class="item" x="90" y="550">· 本地文件桥（下载 / 打开 / 显示）</text>
+  <text class="item" x="90" y="576">· 桌面助手按需启停</text>
+
+  <!-- 外网电脑 -->
+  <rect class="client" x="520" y="410" width="380" height="175"/>
+  <text class="title" x="710" y="444" text-anchor="middle">外网电脑</text>
+  <text class="sub" x="710" y="468" text-anchor="middle">DS Harness Cloud（Electron 壳）</text>
+  <text class="item" x="550" y="498">· 本地加载官方前端 + 回环代理</text>
+  <text class="item" x="550" y="524">· 本机独立 Ed25519 隧道私钥</text>
+  <text class="item" x="550" y="550">· 本地文件桥（下载 / 打开 / 显示）</text>
+  <text class="item" x="550" y="576">· 桌面助手按需启停</text>
+</svg>

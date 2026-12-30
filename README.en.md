@@ -6,7 +6,7 @@
 
 ![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-0078D4)
 ![Electron](https://img.shields.io/badge/Electron-44.11.5-47848F)
-![Version](https://img.shields.io/badge/version-1.2.4-2ea44f)
+![Version](https://img.shields.io/badge/version-1.2.25-2ea44f)
 
 </div>
 
@@ -95,6 +95,7 @@ In one sentence: **the terminal stores and thinks; the client brings it to every
 | Auto-update | SHA-256 verification, atomic directory swap, startup health checks, automatic rollback on failure |
 | Self-healing | Main-process startup failure rolls back, bounded recovery for blank/crashed renderers, local reconnect page |
 | Local file bridge | Click a delivered file to download it and open with the default app; right-click for "Reveal in folder", "Open with default app", "Copy file path", or "Save as" — path semantics follow the local copy |
+| Download manager | A dedicated window with progress and speed, pause/resume/cancel, reveal in folder, and one-click cleanup of finished records |
 | Separate data directory | Can be installed alongside the official desktop app without interfering with it |
 
 ## Feature overview
@@ -121,6 +122,7 @@ In one sentence: **the terminal stores and thinks; the client brings it to every
 - Hardware acceleration (GPU) enabled by default, switchable anytime.
 - Remembers window position, size, and maximized state.
 - Local file bridge: clicking a delivered file downloads it to this machine's Downloads folder and opens it with the default app.
+- Download manager: open the dedicated window from the download card or the tray/Application menu; see progress and speed, pause / resume / cancel, reveal in folder, and clear finished records.
 
 ### Desktop control (Windows)
 
@@ -164,6 +166,8 @@ So "local client business operation capability" splits into two layers:
 - **Native local execution**: commands and files go through official exec-host (SSH); desktop manipulation uses the client's built-in tools. Neither modifies the official frontend, but both require the client to be online and connected to the target PC, and desktop control is **not the same tool** as official Computer use (it lacks CUA's accessibility tree and per-application grants).
 
 ## Architecture
+
+![Architecture](docs/architecture.png)
 
 ```mermaid
 flowchart LR
@@ -361,7 +365,8 @@ node scripts/build-lightweight.mjs
 
 | File | Purpose |
 |---|---|
-| `main.js` | Main process: protocol forwarding, local proxy, windows/tray/menus, desktop control long polling |
+| `main.js` | Main process: protocol forwarding, local proxy, windows/tray/menus, desktop control long polling, download manager |
+| `downloads.html` / `preload-downloads.cjs` | Dedicated download manager window (isolated preload exposing only download-control IPC) |
 | `preload-app.cjs` | Official desktop preload (only local path bridge disabled by default so remote files upload as bytes) |
 | `frontend-dist/` | Official frontend static files synced with the terminal |
 | `bootstrap.js` | Bootstrap: automatic rollback if main script fails to load |

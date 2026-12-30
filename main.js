@@ -458,10 +458,56 @@ function rpcErrorResponse(rpcId, message) {
   }), { status: 200, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
 }
 
-// 同一个终端路径只下载一次：记录 NAS 路径 -> 本地路径，后续“打开/在文件夹显示”直接复用。
-const localFileMap = new Map();
+// ---- 本地文件桥：把终端已交付的文件搬到本机，不是通用下载器 ----
+const localFileMap = new Map();      // 终端路径 / 坐标 -> 本地路径（仅内存加速）
+const localDownloads = new Map();    // token -> 运行态 { cancelled, paused, ... }
+let downloadsWindow = null;
+
+const downloadsFile = () => path.join(app.getPath('userData'), 'downloads.json');
+const INSTALLER_EXT = /\.(exe|msi|zip|7z|rar|tar|gz)$/i;
+const ACTIVE_STATUSES = ['downloading', 'paused', 'done', 'reuse'];
+
+function sanitizeFileName(name) {
+  return String(name || 'download').replace(/[\\/:*?"<>|\r\n]/g, '_').slice(0, 180) || 'download';
+}
+function baseNameOf(p) {
+  return String(p || '').split(/[\\/]/).pop() || '';
+}
+function partPathFor(dlDir, token, name) {
+  return path.join(dlDir, '.' + sanitizeFileName(name) + '.' + token + '.part');
+}
+function loadDownloadTasks() {
+  try { const arr = JSON.parse(fs.readFileSync(downloadsFile(), 'utf8')); return Array.isArray(arr) ? arr : []; }
+  catch { return []; }
+}
+function saveDownloadTasks(tasks) {
+  try {
+    const tmp = downloadsFile() + '.tmp';
+    fs.writeFileSync(tmp, JSON.stringify(Array.isArray(tasks) ? tasks.slice(0, 100) : [], null, 2), { mode: 0o600 });
+    fs.renameSync(tmp, downloadsFile());
+  } catch {}
+}
+let downloadTasksCache = null;
+let lastDownloadsEmitAt = 0;
+function emitDownloadsUpdate(immediate = false) {
+  const now = Date.now();
+  if (!immediate && now - lastDownloadsEmitAt < 1000) return;
+  lastDownloadsEmitAt = now;
+  try {
+    if (downloadsWindow && !downloadsWindow.isDestroyed() && !downloadsWindow.webContents.isDestroyed()) {
+      downloadsWindow.webContents.send('dsh-downloads:update', downloadTasksCache || loadDownloadTasks());
+    }
+  } catch {}
+}
+function taskSnapshot() {
+  return downloadTasksCache || loadDownloadTasks();
+}
+function revealOrOpenLocal(p, action) {
+  if (action === 'reveal' || INSTALLER_EXT.test(p)) shell.showItemInFolder(p);
+  else { const err = shell.openPath(p); if (err) throw new Error(err); }
+}
 function localUniqueDownloadPath(fileName) {
-  const safe = String(fileName || 'download').replace(/[\\/:*?"<>|\r\n]/g, '_').slice(0, 180) || 'download';
+  const safe = sanitizeFileName(fileName);
   const dl = app.getPath('downloads');
   const ext = path.extname(safe), stem = path.basename(safe, ext);
   let dest = path.join(dl, safe), i = 0;
@@ -469,69 +515,233 @@ function localUniqueDownloadPath(fileName) {
   return dest;
 }
 
-async function localDownloadAndOpen({ nasPath, coordinates, action }) {
-  // 已是笔记本本地存在的路径（例如“另存为”完成后的 toast 在文件夹显示）直接操作本地文件
+/** 单次落地：进度高频变化节流写盘，状态切换立即写。 */
+function createTaskStore(token) {
+  if (!downloadTasksCache) downloadTasksCache = loadDownloadTasks();
+  const tasks = downloadTasksCache;
+  let lastPersistAt = 0;
+  const commit = (immediate = false) => {
+    const now = Date.now();
+    if (!immediate && now - lastPersistAt < 1000) return;
+    lastPersistAt = now;
+    saveDownloadTasks(tasks);
+    emitDownloadsUpdate(immediate);
+  };
+  return {
+    get: () => tasks,
+    findByName: (name) => tasks.find(t => t.name === name && ACTIVE_STATUSES.includes(t.status)),
+    upsert(patch, immediate = false) {
+      const i = tasks.findIndex(t => t.id === token);
+      const base = i >= 0 ? tasks[i] : { id: token, createdAt: Date.now(), status: 'downloading' };
+      const next = Object.assign({}, base, patch, { updatedAt: Date.now() });
+      if (i >= 0) tasks[i] = next; else tasks.unshift(next);
+      commit(immediate);
+      return next;
+    },
+    remove() {
+      const i = tasks.findIndex(t => t.id === token);
+      if (i >= 0) tasks.splice(i, 1);
+      commit(true);
+    },
+    flush: () => commit(true),
+  };
+}
+
+function findTaskByPath(p) {
+  const name = baseNameOf(p);
+  return name ? taskSnapshot().find(t => t.name === name && ACTIVE_STATUSES.includes(t.status)) : null;
+}
+// 客户端重启后，上次运行中的任务已无活跃流，校准为 paused（.part 保留，可继续）
+function reconcileDownloadTasks() {
+  const tasks = loadDownloadTasks();
+  downloadTasksCache = tasks;
+  let changed = false;
+  for (const t of tasks) {
+    if (t.status === 'downloading') { t.status = 'paused'; t.phase = 'paused'; t.updatedAt = Date.now(); changed = true; }
+  }
+  if (changed) saveDownloadTasks(tasks);
+}
+
+function controlDownloadTask(id, op) {
+  const key = String(id || '');
+  const st = localDownloads.get(key);
+  if (st && (op === 'pause' || op === 'cancel')) {
+    st[op === 'pause' ? 'paused' : 'cancelled'] = true;
+    return true;
+  }
+  // 任务不在运行态（如客户端重启后）：更新持久化状态，让 UI 不再悬在“下载中”
+  const tasks = taskSnapshot();
+  const i = tasks.findIndex(t => t.id === key);
+  if (i < 0) return false;
+  if (op === 'pause') tasks[i] = Object.assign({}, tasks[i], { status: 'paused', phase: 'paused', updatedAt: Date.now() });
+  else if (op === 'cancel') tasks[i] = Object.assign({}, tasks[i], { status: 'cancelled', phase: 'cancelled', updatedAt: Date.now() });
+  saveDownloadTasks(tasks);
+  emitDownloadsUpdate(true);
+  return true;
+}
+
+
+async function localDownloadAndOpen({ nasPath, coordinates, action, downloadToken, onProgress }) {
+  // 0) 已是本机路径（另存为后的 toast 等），直接操作
   if (nasPath && typeof nasPath === 'string' && !coordinates) {
     const looksLocal = /^[A-Za-z]:[\\/]/.test(nasPath) || /^\\\\/.test(nasPath);
     if (looksLocal && fs.existsSync(nasPath)) {
-      if (action === 'reveal' && !fs.statSync(nasPath).isDirectory()) shell.showItemInFolder(nasPath);
-      else {
-        const err = await shell.openPath(nasPath);
-        if (err) throw new Error(err);
-      }
+      revealOrOpenLocal(nasPath, action);
       return { path: nasPath, cached: false, reused: true };
     }
   }
-  const mapKey = coordinates ? `${coordinates.sessionId}:${coordinates.seq}:${coordinates.index}` : String(nasPath || '');
-  let cached = mapKey ? localFileMap.get(mapKey) : undefined;
-  if (!cached && nasPath) {
-    // 另存为到桌面等自定义目录时，映射的 key 可能是文件 URL；按文件名兜底找已保存的那一份。
-    const base = String(nasPath).split(/[\\/]/).pop();
-    for (const [k, v] of localFileMap) {
-      if (k.split(/[\\/]/).pop() === base && fs.existsSync(v)) { cached = v; break; }
+
+  // 1) 按文件名复用任务：重复点同一卡片不新建任务、不重复下载
+  const baseName = baseNameOf(nasPath);
+  const existing = baseName ? findTaskByPath(nasPath) : null;
+  const token = existing ? existing.id : String(downloadToken || ('dl_' + Date.now() + '_' + crypto.randomBytes(4).toString('hex')));
+  if (existing) {
+    if (existing.status === 'done' || existing.status === 'reuse') {
+      if (existing.localPath && fs.existsSync(existing.localPath)) {
+        revealOrOpenLocal(existing.localPath, action);
+        return { path: existing.localPath, reused: true };
+      }
+      // 文件被删：清掉旧完成记录后重新下载
+      const tasks = loadDownloadTasks().filter(t => t.id !== existing.id);
+      saveDownloadTasks(tasks);
+    } else if (localDownloads.has(token)) {
+      openDownloadsWindow();
+      return { path: existing.localPath || '', reused: true };
     }
   }
-  if (cached && !fs.existsSync(cached)) {
-    log('local desktop bridge cache missing, redownloading: ' + cached);
-    localFileMap.delete(mapKey);
+
+  const store = createTaskStore(token);
+  const state = () => localDownloads.get(token) || {};
+  const emit = (phase, received, total, extra = {}) => {
+    if (typeof onProgress === 'function') onProgress({ phase, received, total, ...extra });
+  };
+
+  // 2) 内存缓存命中（同一次运行内已下过）
+  const mapKey = coordinates ? `${coordinates.sessionId}:${coordinates.seq}:${coordinates.index}` : String(nasPath || '');
+  let cached = mapKey ? localFileMap.get(mapKey) : undefined;
+  if (!cached && baseName) {
+    for (const [k, v] of localFileMap) {
+      if (baseNameOf(k) === baseName && fs.existsSync(v)) { cached = v; break; }
+    }
   }
+  if (cached && !fs.existsSync(cached)) { localFileMap.delete(mapKey); cached = undefined; }
   if (cached && fs.existsSync(cached)) {
-    log(`local desktop bridge reuse: ${cached} (action=${action})`);
-    if (action === 'reveal') shell.showItemInFolder(cached);
-    else { const err = await shell.openPath(cached); if (err) throw new Error(err); }
+    const sz = fs.statSync(cached).size;
+    store.upsert({ name: path.basename(cached), localPath: cached, total: sz, received: sz,
+      status: 'done', phase: 'reuse', nasPath: String(nasPath || '') }, true);
+    revealOrOpenLocal(cached, action);
     return { path: cached, reused: true };
   }
+
+  // 3) 向终端请求字节：同任务已有 .part 时带 Range 续传
   const q = new URLSearchParams();
   if (coordinates) {
     q.set('sessionId', String(coordinates.sessionId));
     q.set('seq', String(coordinates.seq));
     q.set('index', String(coordinates.index));
-  } else {
-    q.set('path', String(nasPath || ''));
-  }
-  const req = new Request('dsh-app://app/api/local-file-bytes?' + q.toString(), {
-    method: 'GET', headers: { origin: 'dsh-app://app' },
-  });
+  } else q.set('path', String(nasPath || ''));
+  const dl = app.getPath('downloads');
+  const partName = partPathFor(dl, token, existing && existing.name ? existing.name : baseName);
+  let resumeFrom = 0;
+  try { if (fs.existsSync(partName)) resumeFrom = fs.statSync(partName).size; } catch {}
+  const headers = { origin: 'dsh-app://app' };
+  if (resumeFrom > 0) headers.range = `bytes=${resumeFrom}-`;
+  const req = new Request('dsh-app://app/api/local-file-bytes?' + q.toString(), { method: 'GET', headers });
   const resp = await forwardWebRequest(req);
+  if (resp.status === 416 && resumeFrom > 0) {
+    // .part 比源文件还大（源文件变了），丢弃这一份重来
+    try { fs.unlinkSync(partName); } catch {}
+    localDownloads.delete(token);
+    return localDownloadAndOpen({ nasPath, coordinates, action, downloadToken: token, onProgress });
+  }
   if (!resp.ok) {
     const detail = (await resp.text().catch(() => '')).slice(0, 200);
+    store.upsert({ status: 'error', error: `HTTP ${resp.status} ${detail}` }, true);
     throw new Error(`从终端下载文件失败 (HTTP ${resp.status}) ${detail}`);
   }
-  const buf = Buffer.from(await resp.arrayBuffer());
-  let name = '';
+
   const hdr = resp.headers.get('x-dsh-file-name');
-  if (hdr) { try { name = decodeURIComponent(hdr); } catch { name = hdr; } }
-  if (!name && nasPath) name = String(nasPath).split(/[\\/]/).pop() || '';
-  const localPath = localUniqueDownloadPath(name || 'download');
-  fs.writeFileSync(localPath, buf);
-  if (mapKey) localFileMap.set(mapKey, localPath);
-  log(`local desktop bridge: saved ${buf.length}B -> ${localPath} (action=${action})`);
-  if (action === 'reveal') shell.showItemInFolder(localPath);
-  else {
-    const err = await shell.openPath(localPath);
-    if (err) throw new Error(err);
+  let name = hdr ? (() => { try { return decodeURIComponent(hdr); } catch { return hdr; } })() : baseName;
+  name = sanitizeFileName(name);
+  const exact = path.join(dl, name);
+  const total = Number(resp.headers.get('x-dsh-file-size'))
+    || Number((resp.headers.get('content-range') || '').split('/').pop())
+    || Number(resp.headers.get('content-length')) || 0;
+  const isResume = resumeFrom > 0 && resp.status === 206;
+  const append = isResume && partName === partPathFor(dl, token, name);
+  const finalPart = append ? partName : partPathFor(dl, token, name);
+  localDownloads.set(token, { cancelled: false, paused: false, total, received: append ? resumeFrom : 0, startedAt: Date.now(), name });
+  store.upsert({ name, nasPath: String(nasPath || ''), total, received: append ? resumeFrom : 0,
+    status: 'downloading', phase: 'downloading', localPath: exact, error: '' }, true);
+  emit('downloading', append ? resumeFrom : 0, total, { name });
+
+  // 4) 同名同大小已存在：直接复用
+  try { if (fs.existsSync(exact) && total && fs.statSync(exact).size === total) {
+    try { fs.unlinkSync(finalPart); } catch {}
+    localDownloads.delete(token);
+    store.upsert({ status: 'done', phase: 'reuse', received: total, localPath: exact }, true);
+    if (mapKey) localFileMap.set(mapKey, exact);
+    revealOrOpenLocal(exact, action);
+    return { path: exact };
+  } } catch {}
+
+  const out = fs.createWriteStream(finalPart, { flags: append ? 'a' : 'w' });
+  let received = append ? resumeFrom : 0;
+  try {
+    if (resp.body && typeof resp.body.getReader === 'function') {
+      const reader = resp.body.getReader();
+      try {
+        while (true) {
+          if (state().cancelled) { try { await reader.cancel(); } catch {} throw new Error('已取消下载'); }
+          if (state().paused) {
+            try { await reader.cancel(); } catch {}
+            throw Object.assign(new Error('已暂停下载'), { __paused: true });
+          }
+          const { done, value } = await reader.read();
+          if (done) break;
+          const chunk = Buffer.from(value);
+          if (!out.write(chunk)) await new Promise((resolve, reject) => {
+            out.once('drain', resolve);
+            out.once('error', reject);
+          });
+          received += chunk.length;
+          const st = localDownloads.get(token);
+          if (st) { st.received = received; st.total = total; }
+          const now = Date.now();
+          const anchorAt = st && st.speedAnchorAt || now;
+          const anchorReceived = st && st.speedAnchorAt ? st.speedAnchorReceived : received;
+          const speed = now - anchorAt >= 1500 ? Math.round((received - anchorReceived) / ((now - anchorAt) / 1000)) : (st ? st.speed || 0 : 0);
+          if (st && now - anchorAt >= 1500) { st.speedAnchorAt = now; st.speedAnchorReceived = received; }
+          store.upsert({ received, total, speed, status: 'downloading', phase: 'downloading' });
+          emit('downloading', received, total, { name, speed });
+        }
+      } finally { try { reader.releaseLock(); } catch {} }
+    } else {
+      const buf = Buffer.from(await resp.arrayBuffer());
+      out.write(buf);
+      received = append ? received + buf.length : buf.length;
+    }
+    await new Promise((resolve, reject) => out.end(e => e ? reject(e) : resolve()));
+    if (total && received !== total) throw new Error(`下载不完整（${received}/${total} 字节）`);
+    const localPath = localUniqueDownloadPath(name);
+    fs.renameSync(finalPart, localPath);
+    if (mapKey) localFileMap.set(mapKey, localPath);
+    localDownloads.delete(token);
+    store.upsert({ status: 'done', phase: 'done', received, total, localPath }, true);
+    emit('done', received, total, { name, path: localPath });
+    revealOrOpenLocal(localPath, action);
+    return { path: localPath };
+  } catch (e) {
+    try { out.destroy(); } catch {}
+    localDownloads.delete(token);
+    const paused = Boolean(e && e.__paused);
+    // 只有用户主动取消才删除本任务自己的 .part；暂停保留以便续传
+    if (!paused) { try { fs.unlinkSync(finalPart); } catch {} }
+    store.upsert({ status: paused ? 'paused' : 'cancelled', phase: paused ? 'paused' : 'cancelled',
+      received, total, error: paused ? '' : String(e && e.message || e) }, true);
+    emit(paused ? 'paused' : 'cancelled', received, total, { name });
+    throw e;
   }
-  return { path: localPath };
 }
 
 async function handleLocalDesktopProtocol(url, request) {
@@ -580,6 +790,10 @@ async function handleLocalDesktopProtocol(url, request) {
       return rpcErrorResponse(rpcId, e && e.message || e);
     }
   }
+  if (pathname === '/__dsh_downloads') {
+    openDownloadsWindow();
+    return new Response(null, { status: 204, headers: { 'cache-control': 'no-store' } });
+  }
   if (pathname === '/__local_copy_path' && request.method === 'POST') {
     let body = {};
     try { body = await request.json(); } catch {}
@@ -587,9 +801,9 @@ async function handleLocalDesktopProtocol(url, request) {
     const key = String(body.path || '').trim();
     let cached = key ? localFileMap.get(key) : undefined;
     if (!cached && key) {
-      const base = key.split(/[\\/]/).pop();
+      const base = baseNameOf(key);
       for (const [k, v] of localFileMap) {
-        if (k.split(/[\\/]/).pop() === base && fs.existsSync(v)) { cached = v; break; }
+        if (baseNameOf(k) === base && fs.existsSync(v)) { cached = v; break; }
       }
     }
     return Response.json({ ok: Boolean(cached && fs.existsSync(cached)), path: cached && fs.existsSync(cached) ? cached : key },
@@ -598,54 +812,178 @@ async function handleLocalDesktopProtocol(url, request) {
   if (pathname === '/__local_file_open' && request.method === 'POST') {
     let body = {};
     try { body = await request.json(); } catch {}
+    const token = String(body.downloadToken || '');
+    const emit = (event) => {
+      try {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('local-file-download-progress', { downloadToken: token, ...event });
+        }
+      } catch {}
+    };
     try {
-      const r = await localDownloadAndOpen({ nasPath: body.path, action: body.action === 'reveal' ? 'reveal' : 'open' });
+      const r = await localDownloadAndOpen({
+        nasPath: body.path,
+        action: body.action === 'reveal' ? 'reveal' : 'open',
+        downloadToken: token,
+        onProgress: emit,
+      });
       return Response.json({ ok: true, path: r.path }, { headers: { 'cache-control': 'no-store' } });
     } catch (e) {
       log('local_file_open error: ' + (e && e.message));
       return Response.json({ ok: false, error: String(e && e.message || e) }, { status: 200, headers: { 'cache-control': 'no-store' } });
     }
   }
+  if (pathname === '/__local_file_cancel' && request.method === 'POST') {
+    let body = {};
+    try { body = await request.json(); } catch {}
+    let token = String(body.downloadToken || '');
+    if (!token && body.path) {
+      const t = findTaskByPath(body.path);
+      if (t && ['downloading', 'paused'].includes(t.status)) token = t.id;
+    }
+    return Response.json({ ok: controlDownloadTask(token, 'cancel') }, { headers: { 'cache-control': 'no-store' } });
+  }
+  if (pathname === '/__local_file_task' && request.method === 'POST') {
+    let body = {};
+    try { body = await request.json(); } catch {}
+    const t = findTaskByPath(body.path);
+    return Response.json({ exists: Boolean(t), active: Boolean(t && localDownloads.has(t.id)), status: t ? t.status : '',
+      received: t ? t.received : 0, total: t ? t.total : 0, speed: t ? (t.speed || 0) : 0 },
+      { headers: { 'cache-control': 'no-store' } });
+  }
+  if (pathname === '/__local_file_pause' && request.method === 'POST') {
+    let body = {};
+    try { body = await request.json(); } catch {}
+    return Response.json({ ok: controlDownloadTask(body.downloadToken, 'pause') }, { headers: { 'cache-control': 'no-store' } });
+  }
   return null;
 }
 
 const LOCAL_FILE_CLICK_SCRIPT = `(() => {
-  if (window.__dshLocalFileClick) return;
-  window.__dshLocalFileClick = true;
+  if (window.__dshLocalFileClick3) return;
+  window.__dshLocalFileClick3 = true;
+  const fmtSize = (n) => {
+    if (!Number.isFinite(n) || n < 0) return '';
+    if (n < 1024) return n + ' B';
+    if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+    return (n / 1024 / 1024).toFixed(1) + ' MB';
+  };
+  const fmtSpeed = (bps) => bps < 1024 * 1024 ? (bps / 1024).toFixed(0) + ' KB/s' : (bps / 1024 / 1024).toFixed(1) + ' MB/s';
+  const getPath = (card) => {
+    const b = card.querySelector('button[aria-label^="在侧边栏预览"]') || card.querySelector('button[aria-label^="Preview "]') || card.querySelector('button[title]');
+    const v = b ? (b.getAttribute('title') || '') : '';
+    return (v && (v[0] === '/' || /^[A-Za-z]:[\\\\/]/.test(v))) ? v : '';
+  };
+  const statusEl = (card) => {
+    let el = card.querySelector('[data-dsh-status]');
+    if (!el) {
+      const actions = card.querySelector('[class*="actions"]');
+      if (!actions) return null;
+      el = document.createElement('span');
+      el.setAttribute('data-dsh-status', '1');
+      el.style.cssText = 'font-size:12px;color:#64748b;white-space:nowrap;align-self:center;margin-right:6px';
+      actions.insertBefore(el, actions.firstChild);
+    }
+    return el;
+  };
+  const menu = () => {
+    let m = document.querySelector('[data-dsh-file-menu]');
+    if (!m) {
+      m = document.createElement('div');
+      m.setAttribute('data-dsh-file-menu', '1');
+      m.style.cssText = 'position:fixed;z-index:99999;min-width:140px;padding:4px;background:#fff;color:#1f2937;border:1px solid #e2e8f0;border-radius:8px;box-shadow:0 8px 24px rgba(15,23,42,.18);display:none;font-size:13px';
+      m.innerHTML = '<button type="button" data-dsh-act="pause" style="display:block;width:100%;text-align:left;border:0;background:transparent;padding:7px 10px;border-radius:5px;cursor:pointer;color:#1f2937">暂停下载</button>'
+        + '<button type="button" data-dsh-act="cancel" style="display:block;width:100%;text-align:left;border:0;background:transparent;padding:7px 10px;border-radius:5px;cursor:pointer;color:#1f2937">取消下载</button>'
+        + '<button type="button" data-dsh-act="manager" style="display:block;width:100%;text-align:left;border:0;background:transparent;padding:7px 10px;border-radius:5px;cursor:pointer;color:#1f2937">下载管理</button>';
+      document.body.appendChild(m);
+      m.addEventListener('click', (e) => {
+        const b = e.target.closest('button[data-dsh-act]'); if (!b) return;
+        e.preventDefault(); e.stopPropagation();
+        const act = b.dataset.dshAct, path = m.dataset.path || '';
+        if (act === 'manager') fetch('dsh-app://app/__dsh_downloads').catch(() => {});
+        else {
+          const route = act === 'pause' ? '/__local_file_pause' : '/__local_file_cancel';
+          fetch(route, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ path }) }).catch(() => {});
+        }
+        m.style.display = 'none';
+      }, true);
+    }
+    return m;
+  };
+  // 单一数据源：每 500ms 轮询任务状态，卡片与管理窗口读同一份 speed / received / total
+  const poll = (path, onTick) => {
+    let timer = null;
+    const tick = () => fetch('/__local_file_task', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ path }) })
+      .then(r => r.json()).then(t => {
+        onTick(t);
+        if (t && t.active) timer = setTimeout(tick, 500);
+      }).catch(() => { timer = setTimeout(tick, 1500); });
+    tick();
+    return () => { if (timer) clearTimeout(timer); };
+  };
+  const fmtTask = (t, isInstaller) => {
+    if (!t || !t.exists) return '';
+    if (t.status === 'done' || t.status === 'reuse') return isInstaller ? '已下载' : '已打开';
+    if (t.status === 'paused') return '已暂停';
+    if (t.status === 'cancelled' || t.status === 'error') return '已停止';
+    const pct = t.total ? Math.min(100, (t.received / t.total) * 100) : 0;
+    return pct.toFixed(0) + '%' + (t.speed > 0 ? (' · ' + fmtSpeed(t.speed)) : '');
+  };
   document.addEventListener('click', (ev) => {
     try {
-      if (ev.button !== 0 || ev.defaultPrevented) return;
       const t = ev.target;
       if (!t || typeof t.closest !== 'function') return;
+      if (t.closest('[data-dsh-file-menu]')) return;
+      const m = document.querySelector('[data-dsh-file-menu]');
+      if (m) m.style.display = 'none';
+      if (ev.button !== 0 || ev.defaultPrevented) return;
       const card = t.closest('[data-presented-file]');
       if (!card) return;
-      // 精确匹配卡片的预览按钮（aria-label 为 "在侧边栏预览 ..."，title 为 NAS 绝对路径），
-      // 避免误取卡片右侧的打开/显示按钮。
       const previewBtn = card.querySelector('button[aria-label^="在侧边栏预览"]')
-        || card.querySelector('button[aria-label^="Preview "]')
-        || card.querySelector('button[title]');
-      if (!previewBtn) return;
+        || card.querySelector('button[aria-label^="Preview "]') || card.querySelector('button[title]');
+      const nasPath = getPath(card);
+      if (!nasPath) return;
       const clickedBtn = t.closest('button');
-      if (clickedBtn && clickedBtn !== previewBtn) return;
-      const nasPath = previewBtn.getAttribute('title') || '';
-      if (!nasPath || (nasPath[0] !== '/' && !/^[A-Za-z]:[\\\\/]/.test(nasPath))) return;
-      ev.preventDefault();
-      ev.stopPropagation();
-      ev.stopImmediatePropagation();
-      const descEl = card.querySelector('[data-presented-description] [class*="secondaryText"]');
-      const prevText = descEl ? descEl.textContent : '';
-      if (descEl) descEl.textContent = '正在下载到本地下载目录并用本机默认应用打开…';
-      fetch('/__local_file_open', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ path: nasPath, action: 'open' }),
-      }).then(r => r.json()).then(res => {
-        if (descEl) descEl.textContent = res && res.ok ? '已下载到本地下载目录并打开' : ('本地打开失败：' + ((res && res.error) || '未知错误'));
-      }).catch(err => {
-        if (descEl) descEl.textContent = '本地打开失败：' + (err && err.message || err);
-      }).finally(() => {
-        setTimeout(() => { if (descEl) descEl.textContent = prevText; }, 8000);
-      });
+      if (clickedBtn && clickedBtn !== previewBtn && clickedBtn.closest('[class*="actions"], [data-open-target]')) {
+        ev.preventDefault(); ev.stopPropagation(); ev.stopImmediatePropagation();
+        const mm = menu();
+        mm.dataset.path = nasPath;
+        const r = clickedBtn.getBoundingClientRect();
+        mm.style.left = Math.max(8, Math.min(window.innerWidth - 155, r.right - 140)) + 'px';
+        mm.style.top = Math.min(window.innerHeight - 130, r.bottom + 6) + 'px';
+        fetch('/__local_file_task', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ path: nasPath }) })
+          .then(x => x.json()).then(x => {
+            mm.querySelector('[data-dsh-act="pause"]').style.display = (x && x.active) ? 'block' : 'none';
+            mm.querySelector('[data-dsh-act="cancel"]').style.display = (x && x.active) ? 'block' : 'none';
+            mm.style.display = 'block';
+          }).catch(() => { mm.style.display = 'block'; });
+        return;
+      }
+      if (clickedBtn !== previewBtn) return;
+      ev.preventDefault(); ev.stopPropagation(); ev.stopImmediatePropagation();
+      const isInstaller = /\\.(exe|msi|zip|7z|rar|tar|gz)$/i.test(nasPath);
+      const token = 'dl_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
+      const el = statusEl(card);
+      if (el) el.textContent = '准备中…';
+      fetch('/__local_file_task', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ path: nasPath }) })
+        .then(r => r.json()).then(ex => {
+          if (ex && ex.exists) {
+            if (el) el.textContent = fmtTask(ex, isInstaller);
+            if (ex.active) poll(nasPath, x => { if (el && x && x.active) el.textContent = fmtTask(x, isInstaller); });
+            else fetch('dsh-app://app/__dsh_downloads').catch(() => {});
+            return null;
+          }
+          return fetch('/__local_file_open', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ path: nasPath, action: 'open', downloadToken: token }) }).then(r => r.json()).then(res => {
+            if (res && res.ok) poll(nasPath, x => {
+              if (el && x && x.active) el.textContent = fmtTask(x, isInstaller);
+              else if (el && x && x.exists) {
+                el.textContent = fmtTask(x, isInstaller);
+                setTimeout(() => { el.textContent = ''; }, 8000);
+              }
+            });
+            else if (el) el.textContent = '下载失败：' + ((res && res.error) || '未知错误');
+          });
+        }).catch(err => { if (el) el.textContent = '下载失败：' + (err && err.message || err); });
     } catch {}
   }, true);
 })();`;
@@ -683,7 +1021,7 @@ async function serveWebDocument(request, root) {
   try { body = await fsp.readFile(target); }
   catch (e) { if (e.code === 'ENOENT') return new Response(null, { status: 404 }); log('static read err ' + target + ': ' + e.message); return new Response(null, { status: 500 }); }
   const out = pathname === '/' || pathname === '/index.html'
-    ? body.toString().replace(/<head[^>]*>/i, (open) => `${open}<script>globalThis.__DSH_BOOT_READY__ = Promise.withResolvers()</script>`)
+    ? body.toString().replace(/<head[^>]*>/i, (open) => open + '<script>globalThis.__DSH_BOOT_READY__ = Promise.withResolvers()</script>')
     : new Uint8Array(body);
   return new Response(request.method === 'HEAD' ? null : out, {
     status: 200,
@@ -1422,6 +1760,84 @@ function openSettingsWindow() {
   settingsWindow.loadFile(path.join(__dirname, 'settings.html')).catch(e => log('settings load err: ' + e.message));
 }
 
+function openDownloadsWindow() {
+  if (downloadsWindow && !downloadsWindow.isDestroyed()) { downloadsWindow.show(); downloadsWindow.focus(); return; }
+  downloadsWindow = new BrowserWindow({
+    width: 720,
+    height: 560,
+    minWidth: 520,
+    minHeight: 380,
+    show: false,
+    title: 'DS Harness Cloud 下载管理',
+    icon: path.join(__dirname, 'icon.png'),
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#14161a' : '#f5f7fb',
+    autoHideMenuBar: true,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload-downloads.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      spellcheck: false,
+    },
+  });
+  downloadsWindow.setMenuBarVisibility(false);
+  downloadsWindow.once('ready-to-show', () => downloadsWindow.show());
+  downloadsWindow.on('closed', () => { downloadsWindow = null; });
+  downloadsWindow.webContents.on('did-fail-load', (_e, code, desc, url) => log(`downloads did-fail-load: ${code} ${desc} ${url}`));
+  downloadsWindow.loadFile(path.join(__dirname, 'downloads.html')).catch(e => log('downloads load err: ' + e.message));
+}
+
+function assertDownloadsSender(event) {
+  if (!downloadsWindow || downloadsWindow.isDestroyed() || event.sender !== downloadsWindow.webContents) {
+    throw new Error('dsh downloads: rejected IPC from unowned sender');
+  }
+}
+
+function installDownloadsIpc() {
+  ipcMain.handle('dsh-downloads:list', () => taskSnapshot());
+  ipcMain.handle('dsh-downloads:pause', (event, id) => {
+    assertDownloadsSender(event);
+    return { ok: controlDownloadTask(id, 'pause') };
+  });
+  ipcMain.handle('dsh-downloads:cancel', (event, id) => {
+    assertDownloadsSender(event);
+    return { ok: controlDownloadTask(id, 'cancel') };
+  });
+  ipcMain.handle('dsh-downloads:resume', async (event, id) => {
+    assertDownloadsSender(event);
+    const t = taskSnapshot().find(x => x.id === String(id || ''));
+    if (!t || !t.nasPath) return { ok: false, error: '缺少原始路径，无法继续' };
+    openDownloadsWindow();
+    localDownloadAndOpen({ nasPath: t.nasPath, downloadToken: t.id, action: 'open' }).catch(() => {});
+    return { ok: true };
+  });
+  ipcMain.handle('dsh-downloads:reveal', (event, id) => {
+    assertDownloadsSender(event);
+    const t = taskSnapshot().find(x => x.id === String(id || ''));
+    if (t && t.localPath && fs.existsSync(t.localPath)) shell.showItemInFolder(t.localPath);
+    return { ok: Boolean(t && t.localPath && fs.existsSync(t.localPath)) };
+  });
+  ipcMain.handle('dsh-downloads:remove', (event, id) => {
+    assertDownloadsSender(event);
+    const next = taskSnapshot().filter(x => x.id !== String(id || ''));
+    downloadTasksCache = next;
+    saveDownloadTasks(next);
+    emitDownloadsUpdate(true);
+    return { ok: true };
+  });
+  ipcMain.handle('dsh-downloads:clear-done', (event) => {
+    assertDownloadsSender(event);
+    const next = taskSnapshot().filter(x => x.status !== 'done');
+    downloadTasksCache = next;
+    saveDownloadTasks(next);
+    emitDownloadsUpdate(true);
+    return { ok: true };
+  });
+  ipcMain.on('dsh-downloads:close', (event) => {
+    try { assertDownloadsSender(event); if (downloadsWindow) downloadsWindow.close(); } catch {}
+  });
+}
+
 function installIpcHandlers() {
   loadShortcutDoc();
 
@@ -1603,7 +2019,8 @@ function installIpcHandlers() {
       if (name === 'application') {
         items = [
           { label: '关于 DS Harness Cloud', click: showAboutDialog },
-          { label: '客户端设置…', click: openSettingsWindow },
+          { label: '下载管理…', click: openDownloadsWindow },
+      { label: '客户端设置…', click: openSettingsWindow },
           { label: '检查更新…', click: () => { updater.checkNow(true); } },
           { label: '设备配对…', click: () => { promptPairing({ reason: '手动重新配对（会替换当前设备令牌）' }); } },
           { type: 'separator' },
@@ -1754,6 +2171,7 @@ function installIpcHandlers() {
     if (name === 'check-updates') { await updater.checkNow(true); return settingsSnapshot(); }
     if (name === 'install-update') { await updater.installNow(); return settingsSnapshot(); }
     if (name === 'open-crashes') { await shell.openPath(app.getPath('crashDumps')); return settingsSnapshot(); }
+    if (name === 'open-downloads') { openDownloadsWindow(); return settingsSnapshot(); }
     if (name === 'pair') { await promptPairing({ reason: '手动重新配对（会替换当前设备令牌）' }); return settingsSnapshot(); }
     if (name === 'open-dsh-settings') {
       if (mainWindow && !mainWindow.isDestroyed()) {
@@ -1769,6 +2187,7 @@ function installIpcHandlers() {
   ipcMain.on('dsh-cloud-settings:close', (event) => {
     try { assertSettingsSender(event); if (settingsWindow) settingsWindow.close(); } catch {}
   });
+  installDownloadsIpc();
 
   // Platform account overlay channels
   ipcMain.on('dsh-platform:bootstrap', (event) => { event.returnValue = null; });
@@ -2052,7 +2471,26 @@ if (!gotLock) {
     }, 8000).unref();
     try {
       loadConfig();
+      reconcileDownloadTasks();
       device = pairing.loadDevice(userDataDir);
+      // 启动时补齐隧道密钥对：有时用户目录被清理/换机导致私钥丢失，
+      // 而配对流程不会重跑，隧道模块会直接禁用；这里自动重建并把新公钥重新授权给终端。
+      try {
+        const pub = await ensureLocalTunnelKey();
+        if (device && device.token && pub) {
+          const origin = await resolveBrainOrigin();
+          if (origin) {
+            const r = await fetch(`${origin}/__brain_shell__/tunnel/key`, {
+              method: 'POST',
+              headers: authHeaders({ 'Content-Type': 'application/json' }),
+              body: JSON.stringify({ tunnelPublicKey: pub }),
+              signal: AbortSignal.timeout(8000),
+            });
+            log('startup tunnel key sync: HTTP ' + r.status);
+          }
+        }
+        // SSH 用户名/端口由用户在 设置 → 连接 里自行配置；这里不写死任何默认值。
+      } catch (e) { log('startup tunnel key ensure failed: ' + (e && e.message)); }
       applyLoginItemSetting();
       updater.init({
         log,
@@ -2184,6 +2622,8 @@ if (!gotLock) {
           userDataDir,
           getInstallDir: () => (app.isPackaged ? path.dirname(path.dirname(app.getAppPath())) : ''),
           getKeyPath: () => localTunnelKeyPath,
+          nasSshUser: readTunnelSshTarget().sshUser || config.sshUser || '',
+          nasSshPort: readTunnelSshTarget().port || '5099',
           getOrigin: () => {
             try { return normalizeOriginUrl(hostUrl || brainOrigin || config.brainOrigin || config.lanOrigin || config.publicOrigin); } catch { return ''; }
           },

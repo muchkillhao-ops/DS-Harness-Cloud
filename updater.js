@@ -190,8 +190,12 @@ async function extractZip(zipPath, destDir) {
 
 /** 流式下载 + 边下边算 SHA256 + 进度回调；同时写 .part，完整校验后才改名 package.zip。 */
 async function streamDownload(url, partPath, zipPath, expectedSize, expectedSha, signal, onProgress) {
+  // 终端自托管更新包（/__brain_shell__/update/package）需要设备令牌；
+  // 仅对非 GitHub 的下载链接带认证头，避免把 Bearer 令牌泄漏到第三方 CDN。
+  const isTerminalPackage = /\/__brain_shell__\/update\/package(?:[?#]|$)/.test(String(url || ''));
   const headers = Object.assign({ 'user-agent': 'DS-Harness-Cloud-Updater' },
-    /^https?:\/\/(localhost|127\.0\.0\.1)/.test(url) && ctx.getAuthHeaders ? ctx.getAuthHeaders() : {});
+    (isTerminalPackage || /^https?:\/\/(localhost|127\.0\.0\.1)/.test(url)) && ctx.getAuthHeaders
+      ? ctx.getAuthHeaders() : {});
   const r = await fetch(url, { headers, signal });
   if (!r.ok) throw new Error(`下载更新包 HTTP ${r.status}`);
   const total = Number(r.headers.get('content-length')) || Number(expectedSize) || 0;

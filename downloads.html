@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DS Harness Cloud 下载管理</title>
+<style>
+  :root { --bg:#f5f7fb; --card:#fff; --text:#1f2937; --muted:#64748b; --border:#e2e8f0; --blue:#3b82f6; }
+  body { margin:0; font:14px/1.5 "Microsoft YaHei",system-ui,sans-serif; background:var(--bg); color:var(--text); }
+  header { display:flex; align-items:center; gap:10px; padding:14px 18px; background:var(--card); border-bottom:1px solid var(--border); }
+  header h1 { font-size:16px; margin:0; font-weight:600; }
+  header .spacer { flex:1; }
+  button { font:inherit; border:1px solid var(--border); background:var(--card); color:var(--text); border-radius:6px; padding:4px 10px; cursor:pointer; }
+  button:hover { background:#eef2ff; }
+  button.primary { color:#fff; background:var(--blue); border-color:var(--blue); }
+  button:disabled { opacity:.45; cursor:default; }
+  main { padding:12px 18px 24px; }
+  .empty { text-align:center; color:var(--muted); padding:60px 0; }
+  .item { background:var(--card); border:1px solid var(--border); border-radius:10px; padding:12px 14px; margin-bottom:10px; }
+  .row { display:flex; align-items:center; gap:10px; }
+  .name { font-weight:600; word-break:break-all; flex:1; }
+  .meta { color:var(--muted); font-size:12px; margin-top:4px; word-break:break-all; }
+  .bar { height:6px; background:#e2e8f0; border-radius:3px; overflow:hidden; margin:8px 0 6px; }
+  .fill { height:100%; background:var(--blue); width:0; transition:width .2s; }
+  .fill.done { background:#22c55e; }
+  .fill.error { background:#ef4444; }
+  .actions { display:flex; gap:6px; flex-wrap:wrap; margin-top:6px; }
+  .badge { font-size:12px; padding:1px 7px; border-radius:10px; background:#eef2ff; color:#3b82f6; }
+  .badge.done { background:#dcfce7; color:#15803d; }
+  .badge.paused { background:#fef9c3; color:#a16207; }
+  .badge.error { background:#fee2e2; color:#b91c1c; }
+</style>
+</head>
+<body>
+<header>
+  <h1>下载管理</h1>
+  <span class="spacer"></span>
+  <button id="clearDone">清理已完成</button>
+  <button id="close">关闭</button>
+</header>
+<main id="list"></main>
+<script>
+const api = window.dshDownloads;
+const fmtSize = (n) => {
+  if (!Number.isFinite(n) || n < 0) return '';
+  if (n < 1024) return n + ' B';
+  if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+  return (n / 1024 / 1024).toFixed(1) + ' MB';
+};
+const esc = (s) => String(s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const label = { downloading:'下载中', paused:'已暂停', done:'已完成', cancelled:'已取消', error:'失败', reuse:'已存在' };
+function render(tasks) {
+  const el = document.getElementById('list');
+  if (!tasks || !tasks.length) { el.innerHTML = '<div class="empty">还没有下载任务<br>在会话里点交付文件卡片即可开始下载</div>'; return; }
+  el.innerHTML = tasks.map(t => {
+    const pct = t.total ? Math.min(100, (t.received / t.total) * 100) : (t.status === 'done' ? 100 : 0);
+    const cls = t.status === 'done' ? 'done' : (t.status === 'error' || t.status === 'cancelled' ? 'error' : '');
+    const speed = t.speed ? (' · ' + (t.speed < 1024 * 1024 ? (t.speed / 1024).toFixed(0) + ' KB/s' : (t.speed / 1024 / 1024).toFixed(1) + ' MB/s')) : '';
+    const statusText = t.status === 'downloading'
+      ? (pct.toFixed(0) + '% · ' + fmtSize(t.received) + (t.total ? ' / ' + fmtSize(t.total) : '') + speed)
+      : (label[t.status] || t.status);
+    const btns = [];
+    if (t.status === 'downloading') btns.push('<button data-act="pause" data-id="' + esc(t.id) + '">暂停</button>');
+    if (t.status === 'paused') btns.push('<button class="primary" data-act="resume" data-id="' + esc(t.id) + '">继续</button>');
+    if (t.status === 'downloading' || t.status === 'paused') btns.push('<button data-act="cancel" data-id="' + esc(t.id) + '">取消</button>');
+    if (t.status === 'done' && t.localPath) btns.push('<button data-act="reveal" data-id="' + esc(t.id) + '">在文件夹中显示</button>');
+    btns.push('<button data-act="remove" data-id="' + esc(t.id) + '">移除记录</button>');
+    return '<div class="item"><div class="row"><div class="name">' + esc(t.name || '未命名文件') + '</div>'
+      + '<span class="badge ' + cls + '">' + esc(statusText) + '</span></div>'
+      + '<div class="bar"><div class="fill ' + cls + '" style="width:' + pct.toFixed(1) + '%"></div></div>'
+      + (t.localPath ? '<div class="meta">' + esc(t.localPath) + '</div>' : '')
+      + (t.error ? '<div class="meta" style="color:#b91c1c">' + esc(t.error) + '</div>' : '')
+      + '<div class="actions">' + btns.join('') + '</div></div>';
+  }).join('');
+}
+document.getElementById('list').addEventListener('click', (e) => {
+  const b = e.target.closest('button[data-act]'); if (!b) return;
+  const act = b.dataset.act, id = b.dataset.id;
+  const fn = api[act];
+  if (typeof fn === 'function') Promise.resolve(fn(id)).then(() => api.list().then(render)).catch(() => {});
+});
+document.getElementById('clearDone').onclick = () => Promise.resolve(api.clearDone()).then(() => api.list().then(render));
+document.getElementById('close').onclick = () => api.close();
+api.onUpdate(render);
+api.list().then(render);
+</script>
+</body>
+</html>

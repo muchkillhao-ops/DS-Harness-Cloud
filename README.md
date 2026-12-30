@@ -6,7 +6,7 @@
 
 ![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-0078D4)
 ![Electron](https://img.shields.io/badge/Electron-44.11.5-47848F)
-![Version](https://img.shields.io/badge/version-1.2.4-2ea44f)
+![Version](https://img.shields.io/badge/version-1.2.25-2ea44f)
 
 </div>
 
@@ -94,6 +94,7 @@ Agent 时代里，真正值钱的东西不在模型，而在你每台电脑的 `
 | 自动更新 | SHA-256 校验、原子换目录、启动健康检查、失败自动回滚 |
 | 自我修复 | 主进程启动失败回滚、渲染进程白屏有界恢复、重新连接恢复页 |
 | 本地文件桥 | 点开交付文件：下载到本机、用系统默认应用打开；右键可「在文件夹中显示」「使用默认应用打开」「复制文件路径」「另存为」，路径语义跟随本地副本 |
+| 下载管理 | 独立的下载管理窗口：进度与速度、暂停/继续/取消、在文件夹中显示，可一键清理已完成记录 |
 | 独立数据目录 | 与官方桌面版可同时安装、互不影响 |
 
 ## 功能一览
@@ -163,6 +164,8 @@ Agent 时代里，真正值钱的东西不在模型，而在你每台电脑的 `
 - **本机原生的执行能力**：命令与文件走官方 exec-host（SSH）；桌面操控走客户端自带工具。两者都不要求改官方前端，但需要客户端在线并已连通目标电脑，且与官方 Computer use 不是同一个工具（没有它的无障碍树、应用授权等能力）。
 
 ## 架构
+
+![架构图](docs/architecture.png)
 
 ```mermaid
 flowchart LR
@@ -362,7 +365,8 @@ node scripts/build-lightweight.mjs
 
 | 文件 | 说明 |
 |---|---|
-| `main.js` | 主进程：协议转发、本地代理、窗口/托盘/菜单、桌面控制长轮询 |
+| `main.js` | 主进程：协议转发、本地代理、窗口/托盘/菜单、桌面控制长轮询、下载管理 |
+| `downloads.html` / `preload-downloads.cjs` | 独立的下载管理窗口（隔离 preload，仅暴露下载控制 IPC） |
 | `preload-app.cjs` | 官方桌面的 preload（仅把本机路径桥默认关闭，远程场景文件走字节上传） |
 | `frontend-dist/` | 与终端同步的官方前端静态文件 |
 | `bootstrap.js` | 启动引导：加载失败自动回滚 |
