@@ -2623,7 +2623,7 @@ if (!gotLock) {
           getInstallDir: () => (app.isPackaged ? path.dirname(path.dirname(app.getAppPath())) : ''),
           getKeyPath: () => localTunnelKeyPath,
           nasSshUser: readTunnelSshTarget().sshUser || config.sshUser || '',
-          nasSshPort: readTunnelSshTarget().port || '5099',
+          nasSshPort: readTunnelSshTarget().port || '22',
           getOrigin: () => {
             try { return normalizeOriginUrl(hostUrl || brainOrigin || config.brainOrigin || config.lanOrigin || config.publicOrigin); } catch { return ''; }
           },

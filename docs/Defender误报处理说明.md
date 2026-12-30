@@ -35,14 +35,14 @@
 已在 C 上实测：
 - 组装后目录里只有 `electron.exe`，没有 `DS-Harness-Cloud.exe`。
 - 默认启动客户端：能连上 DSH 终端（群晖）（`Boot OK`），日志显示 `Lightweight PC command poller starting (PowerShell helper starts on demand only)` 和 `Main initialization finished`，此时没有 PowerShell 助手进程。
-- DSH 终端端实测：`pc_c_control(action='status')` 在线；`screenshot` 成功返回图像（助手自动拉起）；`start`/`stop` 均生效；截图后等待 65 秒，助手进程数自动归 0，轻量轮询仍在线。
+- DSH 终端端实测：客户端状态查询 在线；`screenshot` 成功返回图像（助手自动拉起）；`start`/`stop` 均生效；截图后等待 65 秒，助手进程数自动归 0，轻量轮询仍在线。
 
 ## 三、交付物
 
 NAS 路径：
 
 - 轻量包 v2：`\\<你的 NAS>\HomeDock\DeepSeek Harness\data\workspaces\同步相关\DS-Harness-Cloud\dist\DS-Harness-Cloud-v2.zip`
-- 容器内：`/harness/workspaces/同步相关/DS-Harness-Cloud/dist/DS-Harness-Cloud-v2.zip`
+- 容器内：构建输出的 `DS-Harness-Cloud-v2.zip`
 - 同目录有 `DS-Harness-Cloud-v2.zip.sha256.txt`
 
 本次构建的哈希：
@@ -50,14 +50,14 @@ NAS 路径：
 - `DS-Harness-Cloud-v2.zip`：`e8e0de15d1e3f6547b323b24c64a41e3a35e87ce9a20a48447c6d21209cb1b93`
 - Electron 44.11.5 win32-x64 官方 zip：`2938040ee81382bb8a99954425a316fee17f23d55f5be0ef413275f7e793c8af`
 
-## 四、在 TUF-A14 上的操作步骤
+## 四、在 Windows 客户端电脑上的操作步骤
 
 1. **先清理旧版**：把旧版 `DS-Harness-Cloud` 文件夹删掉；新版会安装到 `DS Harness Cloud` 文件夹。如果 Defender 已经把旧版的 `pc-helper.ps1` 或 exe 隔离，**不要恢复旧版**，直接删掉旧目录。
 2. 下载 `DS-Harness-Cloud-v2.zip`，完整解压到一个固定文件夹。
 3. 双击 `一键安装并启动.cmd`。
    - 首次会从 npmmirror 下载 Electron 运行时（约 150MB）并校验 SHA256。
    - 安装完成后桌面出现“DS Harness Cloud”快捷方式，并启动窗口。
-4. 客户端打开后，DSH 终端侧 `pc_c_control(action='status')` 应显示在线；需要电脑控制时由DSH 终端直接发任务，助手会自动拉起，不需要在托盘手动开启。
+4. 客户端打开后，DSH 终端侧 客户端状态查询 应显示在线；需要电脑控制时由DSH 终端直接发任务，助手会自动拉起，不需要在托盘手动开启。
 5. 控制结束后，DSH 终端可调用 `action='stop'` 立即关闭助手；不调用也会在空闲约 60 秒后自动关闭。托盘也有“关闭电脑控制助手”。
    - 如果 Defender 仍有动作，先记录防护历史里的**威胁名称**和**受影响文件路径**。
 
