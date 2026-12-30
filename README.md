@@ -10,7 +10,7 @@
 
 </div>
 
-[简体中文](README.md) | **[English](README.en.md)**
+[简体中文](README.md) | **[English](README.en.md)** | [更新日志](CHANGELOG.md)
 
 ---
 
